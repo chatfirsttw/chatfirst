@@ -453,7 +453,17 @@
     </div>
 
     <div id="upanel-reg">
-        <div id="reg-form-view">
+        <div id="reg-loading-view" class="loading-overlay" style="padding:48px 24px;"><div class="spinner"></div><div id="reg-loading-text" style="font-size:13px">載入中…</div></div>
+        <div id="reg-paused-view" style="display:none;">
+            <div class="form-wrap">
+                <div class="form-card" style="text-align:center;padding:36px 20px;">
+                    <div style="font-size:44px;margin-bottom:12px;">🌱</div>
+                    <p id="reg-paused-text" style="font-size:15px;color:var(--gray-700);line-height:1.9;"></p>
+                    <a id="reg-paused-line" target="_blank" rel="noopener" style="display:none;margin-top:20px;background:#06C755;color:white;padding:12px 28px;border-radius:var(--radius-sm);font-size:15px;font-weight:800;text-decoration:none;">加入官方 LINE</a>
+                </div>
+            </div>
+        </div>
+        <div id="reg-form-view" style="display:none;">
             <div class="form-wrap">
                 <div class="form-card">
                     <h3>個人資料</h3>
@@ -475,8 +485,8 @@
                     <h3>付款資訊</h3>
                     <div style="background:var(--blue-light);border-radius:var(--radius-sm);padding:12px 14px;margin-bottom:14px;">
                         <div style="font-size:12px;color:var(--gray-500);margin-bottom:4px;font-weight:700;">匯款帳號</div>
-                        <div style="font-size:15px;font-weight:800;color:var(--gray-900);letter-spacing:1px;">（824）連線商業銀行</div>
-                        <div style="font-size:18px;font-weight:800;color:var(--blue);letter-spacing:2px;margin-top:4px;">111021707161</div>
+                        <div style="font-size:15px;font-weight:800;color:var(--gray-900);letter-spacing:1px;" id="bank-name"></div>
+                        <div style="font-size:18px;font-weight:800;color:var(--blue);letter-spacing:2px;margin-top:4px;" id="bank-account"></div>
                         <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--blue-border);">
                             <div style="font-size:12px;color:var(--gray-500);font-weight:700;">應付金額</div>
                             <div style="font-size:22px;font-weight:800;color:var(--blue);margin-top:2px;" id="payment-price">NTD $ 0</div>
@@ -589,7 +599,7 @@
 <!-- ADMIN DASHBOARD -->
 <div class="page" id="page-admin">
     <div class="app-header">
-        <button class="btn-back" onclick="showPage('page-landing')">← 登出</button>
+        <button class="btn-back" onclick="adminLogoutPage()">← 登出</button>
         <h2>📋 報名管理</h2>
         <div style="width:60px"></div>
     </div>
@@ -657,24 +667,34 @@
 
 
     // ✅ 統一用 fetch，不再需要 JSONP
+    let adminToken = ''; // 管理者登入後取得，只放在記憶體，重新整理就要重新登入
+
     async function callAPI(action, payload = {}) {
+        const body = { action, payload };
+        if (adminToken) body.token = adminToken;
         const res = await fetch(API_URL, {
             method:  'POST',
             headers: { 'Content-Type': 'application/json' },
-            body:    JSON.stringify({ action, payload })
+            body:    JSON.stringify(body)
         });
-        const text = await res.text();
-        return JSON.parse(text);
+        const data = JSON.parse(await res.text());
+        // 登入過期：回到登入頁，並丟出錯誤讓呼叫端走「儲存失敗」流程
+        if (data.unauthorized) {
+            adminToken = '';
+            showPage('page-login');
+            throw new Error(data.error || '請重新登入管理者');
+        }
+        return data;
     }
 
-    async function callAPIPost(action, payload = {}) {
-        const res = await fetch(API_URL, {
-            method:  'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body:    JSON.stringify({ action, payload })
-        });
-        const text = await res.text();
-        return JSON.parse(text);
+    const callAPIPost = callAPI;
+
+    function adminLogoutPage() {
+        if (adminToken) callAPI('adminLogout').catch(() => {});
+        adminToken = '';
+        adminData  = null;
+        document.getElementById('admin-main').style.display = 'none';
+        showPage('page-landing');
     }
 
 
@@ -714,19 +734,56 @@
         if (isReg && !availSessions.length) loadSessions();
     }
 
+    // 報名成功／重複報名的畫面顯示中時，重新載入場次不要把它蓋掉
+    function isRegResultShown() {
+        return ['reg-success-view', 'reg-dup-view'].some(id => document.getElementById(id).style.display === 'block');
+    }
+
+    function showRegView(id) {
+        ['reg-loading-view', 'reg-paused-view', 'reg-form-view', 'reg-success-view', 'reg-dup-view'].forEach(v => {
+            document.getElementById(v).style.display = v === id ? (v === 'reg-loading-view' ? 'flex' : 'block') : 'none';
+        });
+    }
+
+    function showRegPaused(res) {
+        availSessions = [];
+        document.getElementById('reg-paused-text').textContent = res.message || '目前暫停報名';
+        const btn = document.getElementById('reg-paused-line');
+        if (res.lineUrl) { btn.href = res.lineUrl; btn.style.display = 'inline-block'; } else { btn.style.display = 'none'; }
+        showRegView('reg-paused-view');
+    }
+
+    function renderBankInfo(info) {
+        const text = String(info || '').trim();
+        const cut  = text.lastIndexOf(' ');
+        document.getElementById('bank-name').textContent    = cut === -1 ? '' : text.slice(0, cut);
+        document.getElementById('bank-account').textContent = text.slice(cut + 1);
+    }
+
     function loadSessions() {
+        // 確認是否開放報名之前，先不顯示表單
+        if (!availSessions.length && !isRegResultShown()) {
+            document.getElementById('reg-loading-text').textContent = '載入中…';
+            showRegView('reg-loading-view');
+        }
         document.getElementById('sessions-loading').style.display = 'flex';
         document.getElementById('sessions-grid').style.display    = 'none';
         callAPI('getAvailableSessions')
             .then(res => {
+                if (res.paused) { if (!isRegResultShown()) showRegPaused(res); return; }
+                if (!isRegResultShown()) showRegView('reg-form-view');
                 document.getElementById('sessions-loading').style.display = 'none';
                 document.getElementById('sessions-grid').style.display    = 'flex';
                 if (!res.ok || !res.sessions) { document.getElementById('sessions-grid').innerHTML = '<p style="color:var(--gray-400);font-size:13px">暫無可報名場次</p>'; return; }
                 availSessions = res.sessions;
                 if (res.pricePerSession) PRICE_PER_SESSION = res.pricePerSession;
+                renderBankInfo(res.bankInfo);
                 renderSessionCheckboxes(res.sessions);
             })
-            .catch(() => { document.getElementById('sessions-loading').style.display = 'none'; });
+            .catch(() => {
+                document.getElementById('sessions-loading').style.display = 'none';
+                document.getElementById('reg-loading-text').textContent = '載入失敗，請重新整理頁面再試一次';
+            });
     }
 
     function renderSessionCheckboxes(sessions) {
@@ -755,7 +812,7 @@
         return [...document.querySelectorAll('#sessions-grid input[type=checkbox]:checked')].map(cb => cb.value);
     }
 
-    let PRICE_PER_SESSION = 250;
+    let PRICE_PER_SESSION = 0; // 由後端 getAvailableSessions 提供
 
     function updatePaymentPrice() {
         const total = getSelectedSessions().length * PRICE_PER_SESSION;
@@ -838,6 +895,13 @@
         if (!submitRes) {
             showToast('❌ 無法連線至伺服器');
             resetSubmitBtn(btn);
+            return;
+        }
+
+        // --- 填表期間活動改為暫停報名 ---
+        if (submitRes.paused) {
+            resetSubmitBtn(btn);
+            showRegPaused(submitRes);
             return;
         }
 
@@ -1006,7 +1070,7 @@
         const err = document.getElementById('login-err');
         btn.disabled = true; btn.textContent = '驗證中…'; err.style.display = 'none';
         callAPI('adminLogin', { password: pw })
-            .then(res => { btn.disabled = false; btn.textContent = '登入'; if (res.ok) showPage('page-admin'); else { err.textContent = res.error; err.style.display = 'block'; } })
+            .then(res => { btn.disabled = false; btn.textContent = '登入'; if (res.ok) { adminToken = res.token; document.getElementById('admin-pw').value = ''; showPage('page-admin'); } else { err.textContent = res.error; err.style.display = 'block'; } })
             .catch(e => { btn.disabled = false; btn.textContent = '登入'; err.textContent = e.message; err.style.display = 'block'; });
     }
 
